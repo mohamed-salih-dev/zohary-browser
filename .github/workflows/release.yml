@@ -1,0 +1,78 @@
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Android SDK
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" > /dev/null 2>&1 || true
+          echo "sdk at $ANDROID_HOME"
+          ls "$ANDROID_HOME/platforms" || true
+
+      - name: Decode signing key
+        run: echo "$KEYSTORE_B64" | base64 -d > "$GITHUB_WORKSPACE/keystore.jks"
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+
+      - name: Build signed release
+        env:
+          ZOHARY_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          ZOHARY_KEY_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          ZOHARY_KEY_ALIAS: zohary
+          ZOHARY_KEYSTORE: ${{ github.workspace }}/keystore.jks
+        run: ./gradlew assembleRelease bundleRelease --no-daemon --stacktrace
+
+      - name: Sizes
+        run: |
+          python3 - <<'PY'
+          import zipfile, glob
+          for f in glob.glob('app/build/outputs/apk/release/*.apk'):
+              z = zipfile.ZipFile(f)
+              apk = sum(i.compress_size for i in z.infolist())
+              tot = sum(i.file_size for i in z.infolist())
+              dex = sum(i.file_size for i in z.infolist() if i.filename.endswith('.dex'))
+              print('%s apk=%.2fMB unpacked=%.2fMB dex=%.2fMB' % (f, apk/1048576, tot/1048576, dex/1048576))
+          PY
+
+      - name: Version
+        id: v
+        run: echo "name=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)" >> $GITHUB_OUTPUT
+
+      - name: Source zip
+        run: |
+          zip -qr "zohary-${{ steps.v.outputs.name }}-source.zip" . \
+            -x "build/*" "app/build/*" ".gradle/*" ".kotlin/*" "local.properties" "*.apk" "*.aab" "*.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zohary-release
+          path: |
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/bundle/release/*.aab
+
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.v.outputs.name }}${{ env.TAG_SUFFIX }}
+          name: Zohary ${{ steps.v.outputs.name }}
+          files: |
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/bundle/release/*.aab
+            zohary-${{ steps.v.outputs.name }}-source.zip

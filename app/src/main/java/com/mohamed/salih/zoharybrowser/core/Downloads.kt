@@ -1,0 +1,100 @@
+package com.mohamed.salih.zoharybrowser.core
+
+import android.app.DownloadManager
+import android.content.Context
+import android.database.Cursor
+import android.net.Uri
+
+data class DlItem(
+    val id: Long,
+    val title: String,
+    val mime: String,
+    val status: Int,
+    val downloaded: Long,
+    val total: Long,
+    val localUri: String?
+) {
+    val done: Boolean get() = status == DownloadManager.STATUS_SUCCESSFUL
+    val failed: Boolean get() = status == DownloadManager.STATUS_FAILED
+    val active: Boolean get() = status == DownloadManager.STATUS_RUNNING || status == DownloadManager.STATUS_PENDING || status == DownloadManager.STATUS_PAUSED
+    val percent: Int
+        get() = if (total > 0) ((downloaded * 100) / total).toInt().coerceIn(0, 100) else 0
+}
+
+fun queryDownloads(ctx: Context, ids: List<Long>): List<DlItem> {
+    if (ids.isEmpty()) return emptyList()
+    val dm = ctx.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+    val out = mutableListOf<DlItem>()
+    val cursor: Cursor = dm.query(DownloadManager.Query().setFilterById(*ids.toLongArray())) ?: return emptyList()
+    cursor.use { c ->
+        val iId = c.getColumnIndex(DownloadManager.COLUMN_ID)
+        val iTitle = c.getColumnIndex(DownloadManager.COLUMN_TITLE)
+        val iMime = c.getColumnIndex(DownloadManager.COLUMN_MEDIA_TYPE)
+        val iStatus = c.getColumnIndex(DownloadManager.COLUMN_STATUS)
+        val iDown = c.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+        val iTotal = c.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+        val iUri = c.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
+        while (c.moveToNext()) {
+            out.add(
+                DlItem(
+                    id = c.getLong(iId),
+                    title = c.getString(iTitle) ?: "ملف",
+                    mime = c.getString(iMime) ?: "",
+                    status = c.getInt(iStatus),
+                    downloaded = c.getLong(iDown),
+                    total = c.getLong(iTotal),
+                    localUri = c.getString(iUri)
+                )
+            )
+        }
+    }
+    return out.sortedByDescending { it.id }
+}
+
+fun cancelDownload(ctx: Context, id: Long) {
+    val dm = ctx.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+    dm.remove(id)
+}
+
+fun openDownloaded(ctx: Context, item: DlItem) {
+    val uri = item.localUri?.let { Uri.parse(it) } ?: return
+    runCatching {
+        ctx.startActivity(
+            android.content.Intent(android.content.Intent.ACTION_VIEW)
+                .setDataAndType(uri, item.mime.ifBlank { "*/*" })
+                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }
+}
+
+/**
+ * Opens the download folder in a real file manager. Archive tools accept any file type and then
+ * fail on a directory, so they are excluded instead of being handed the folder.
+ */
+fun openDownloadsFolder(ctx: Context) {
+    // a content uri for the folder itself: the system Files app shows it, and every download
+    // written through MediaStore or SAF is visible there
+    val tree = Store(ctx).downloadTreeUri
+    if (tree.isNotBlank()) {
+        val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+            setDataAndType(Uri.parse(tree), "vnd.android.document/directory")
+            addFlags(
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+            )
+        }
+        if (runCatching { ctx.startActivity(intent); true }.getOrElse { false }) return
+    }
+    runCatching {
+        ctx.startActivity(
+            android.content.Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }
+}
+
+fun formatMb(bytes: Long): String {
+    if (bytes <= 0) return "0 MB"
+    val mb = bytes / (1024.0 * 1024.0)
+    return if (mb >= 100) "${mb.toInt()} MB" else String.format("%.1f MB", mb)
+}
